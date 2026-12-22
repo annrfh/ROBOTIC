@@ -10,98 +10,131 @@ Original file is located at
 import matplotlib.pyplot as plt
 print("ok")
 
+from motion import plan_motion, N, pick_xy, place_xy
+
+pick_solutions = {"left": (40, -60), "right": (10, 70)}
+place_solutions = {"left": (50, -40), "right": (20, 60)}
+
+full_motion, pick_angles, place_angles = plan_motion(pick_solutions, place_solutions)
+
+assert len(full_motion) == 2 * N - 1
+print("Frames:", len(full_motion), "Pick:", pick_angles, "Place:", place_angles)
+
+# Example: pass full_motion into your existing animation function
+# animate_scara(full_motion, pick_xy=pick_xy, place_xy=place_xy, segment_n=N)
+
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib import patches
+from matplotlib.patches import Circle
 from matplotlib.animation import FuncAnimation
 from IPython.display import HTML
 
-X_BASE, Y_BASE = 0.0, 0.0
-L1, L2 = 300.0, 220.0
-R_MIN, R_MAX = abs(L1 - L2), L1 + L2
-PICK_XY = (350, -150)
-PLACE_XY = (-200, 300)
-SEGMENT_N = 100
+from motion import plan_motion, N, pick_xy, place_xy
+
+L1 = 300.0
+L2 = 220.0
+R_MIN = abs(L1 - L2)  # 80 mm
+R_MAX = L1 + L2        # 520 mm
 
 
-def transform_2d(theta_deg, dx, dy):
-    rad = np.radians(theta_deg)
-    c, s = np.cos(rad), np.sin(rad)
-    return np.array([[c, -s, dx], [s, c, dy], [0.0, 0.0, 1.0]])
+def forward_kinematics(theta1_deg, theta2_deg):
+    t1 = np.radians(theta1_deg)
+    t2 = np.radians(theta2_deg)
+
+    elbow_x = L1 * np.cos(t1)
+    elbow_y = L1 * np.sin(t1)
+
+    wrist_x = elbow_x + L2 * np.cos(t1 + t2)
+    wrist_y = elbow_y + L2 * np.sin(t1 + t2)
+
+    d1 = np.hypot(elbow_x, elbow_y)
+    d2 = np.hypot(wrist_x - elbow_x, wrist_y - elbow_y)
+    assert np.isclose(d1, L1, atol=1e-6), f"Link 1 length mismatch: {d1}"
+    assert np.isclose(d2, L2, atol=1e-6), f"Link 2 length mismatch: {d2}"
+
+    return (0.0, 0.0), (elbow_x, elbow_y), (wrist_x, wrist_y)
 
 
-def forward_kinematics(theta1, theta2):
-    t_base = transform_2d(0.0, X_BASE, Y_BASE)
-    t_elbow = t_base @ transform_2d(theta1, 0.0, 0.0) @ transform_2d(0.0, L1, 0.0)
-    t_wrist = (
-        t_base
-        @ transform_2d(theta1, 0.0, 0.0)
-        @ transform_2d(theta2, L1, 0.0)
-        @ transform_2d(0.0, L2, 0.0)
+def animate_scara(angle_list, pick_xy, place_xy, segment_n=100, interval_ms=30):
+    assert len(angle_list) > 0, "angle_list is empty"
+
+    fk_frames = [forward_kinematics(t1, t2) for t1, t2 in angle_list]
+    wrist_xs = [w[0] for _, _, w in fk_frames]
+    wrist_ys = [w[1] for _, _, w in fk_frames]
+
+    fig, ax = plt.subplots(figsize=(7, 7))
+    ax.set_aspect("equal", adjustable="box")
+    lim = R_MAX * 1.15
+    ax.set_xlim(-lim, lim)
+    ax.set_ylim(-lim, lim)
+    ax.grid(True, linestyle="--", alpha=0.4)
+    ax.set_xlabel("X (mm)")
+    ax.set_ylabel("Y (mm)")
+    ax.set_title("2D SCARA Pick-and-Place Simulation")
+
+    # Workspace boundaries (80 mm dead-zone, 520 mm max reach)
+    ax.add_patch(Circle((0, 0), R_MAX, fill=False, linestyle="--", color="gray", label="Max Reach (520 mm)"))
+    ax.add_patch(Circle((0, 0), R_MIN, fill=False, linestyle=":", color="red", label="Dead Zone (80 mm)"))
+
+    # Targets
+    ax.scatter(*pick_xy, color="green", s=90, marker="o", zorder=5, label="Pick")
+    ax.scatter(*place_xy, color="blue", s=90, marker="s", zorder=5, label="Place")
+    ax.scatter(0, 0, color="black", s=60, zorder=6)
+
+    # Arm links & trail
+    arm_line, = ax.plot([], [], "-o", lw=3, markersize=6, color="tab:orange", zorder=4, label="SCARA Arm")
+    trail_line, = ax.plot([], [], "-", lw=1.8, alpha=0.75, color="purple", label="Wrist Trail")
+
+    # Clean ASCII HUD text (avoids mangled degree/theta glyphs)
+    hud = ax.text(
+        0.02, 0.98, "",
+        transform=ax.transAxes,
+        va="top", ha="left",
+        fontsize=9,
+        bbox=dict(boxstyle="round", facecolor="white", alpha=0.85)
     )
-    return (t_elbow[0, 2], t_elbow[1, 2]), (t_wrist[0, 2], t_wrist[1, 2])
+
+    ax.legend(loc="lower left", fontsize=8)
+
+    def init():
+        arm_line.set_data([], [])
+        trail_line.set_data([], [])
+        hud.set_text("")
+        return arm_line, trail_line, hud
+
+    def update(frame):
+        t1, t2 = angle_list[frame]
+        base, elbow, wrist = fk_frames[frame]
+
+        xs = [base[0], elbow[0], wrist[0]]
+        ys = [base[1], elbow[1], wrist[1]]
+        arm_line.set_data(xs, ys)
+        trail_line.set_data(wrist_xs[:frame + 1], wrist_ys[:frame + 1])
+
+        phase = "HOME -> PICK" if frame < segment_n else "PICK -> PLACE"
+        hud.set_text(
+            f"{phase} | Frame {frame + 1}/{len(angle_list)}\n"
+            f"theta1={t1:.1f} deg, theta2={t2:.1f} deg\n"
+            f"wrist=({wrist[0]:.1f}, {wrist[1]:.1f}) mm"
+        )
+        return arm_line, trail_line, hud
+
+    anim = FuncAnimation(
+        fig,
+        update,
+        frames=len(angle_list),
+        init_func=init,
+        interval=interval_ms,
+        blit=True
+    )
+    plt.close(fig)
+    return anim
 
 
-# Demo angle list (replace with Member 3's full_motion)
-home_to_pick = list(zip(np.linspace(0, 40, SEGMENT_N), np.linspace(0, -60, SEGMENT_N)))
-pick_to_place = list(zip(np.linspace(40, 110, SEGMENT_N), np.linspace(-60, -25, SEGMENT_N)))
-angle_list = home_to_pick + pick_to_place[1:]
+if __name__ == "__main__":
+    pick_solutions = {"left": (40, -60), "right": (10, 70)}
+    place_solutions = {"left": (50, -40), "right": (20, 60)}
 
-pts = [forward_kinematics(t1, t2) for t1, t2 in angle_list]
-elbow_pts = [p[0] for p in pts]
-wrist_pts = [p[1] for p in pts]
-
-# Link-length check
-for i, (e, w) in enumerate(zip(elbow_pts, wrist_pts)):
-    assert abs(np.hypot(e[0] - X_BASE, e[1] - Y_BASE) - L1) < 1e-3, f"L1 off at {i}"
-    assert abs(np.hypot(w[0] - e[0], w[1] - e[1]) - L2) < 1e-3, f"L2 off at {i}"
-
-fig, ax = plt.subplots(figsize=(6, 6))
-ax.set_aspect("equal", adjustable="box")
-ax.set_xlim(-600, 600)
-ax.set_ylim(-600, 600)
-ax.grid(True, linestyle=":")
-
-ax.add_patch(patches.Circle((X_BASE, Y_BASE), R_MIN, fill=False, linestyle="--", label="80 mm"))
-ax.add_patch(patches.Circle((X_BASE, Y_BASE), R_MAX, fill=False, linestyle="--", label="520 mm"))
-
-ax.scatter(*PICK_XY, color="green", s=70, zorder=4, label="Pick")
-ax.annotate("Pick", PICK_XY, textcoords="offset points", xytext=(8, 8), color="green")
-ax.scatter(*PLACE_XY, color="red", s=70, zorder=4, label="Place")
-ax.annotate("Place", PLACE_XY, textcoords="offset points", xytext=(8, 8), color="red")
-
-arm_line, = ax.plot([], [], "-", linewidth=3, zorder=3)
-joints_line, = ax.plot([], [], "o", markersize=7, zorder=5)
-base_line, = ax.plot([X_BASE], [Y_BASE], "s", color="black", markersize=8, zorder=6)
-trail_line, = ax.plot([], [], ":", linewidth=1.5, zorder=2)
-status = ax.text(0.02, 0.98, "", transform=ax.transAxes, va="top", bbox=dict(boxstyle="round", facecolor="white", alpha=0.85))
-ax.legend(loc="upper right", fontsize="small")
-
-trail_x, trail_y = [], []
-
-def init():
-    trail_x.clear()
-    trail_y.clear()
-    arm_line.set_data([], [])
-    joints_line.set_data([], [])
-    trail_line.set_data([], [])
-    status.set_text("")
-    return arm_line, joints_line, trail_line, status
-
-def update(frame):
-    t1, t2 = angle_list[frame]
-    ex, ey = elbow_pts[frame]
-    wx, wy = wrist_pts[frame]
-    xs, ys = [X_BASE, ex, wx], [Y_BASE, ey, wy]
-    arm_line.set_data(xs, ys)
-    joints_line.set_data(xs, ys)
-    trail_x.append(wx)
-    trail_y.append(wy)
-    trail_line.set_data(trail_x, trail_y)
-    phase = "Home -> Pick" if frame < SEGMENT_N else "Pick -> Place"
-    status.set_text(f"{phase} | {frame+1}/{len(angle_list)}\n̸1={t1:.1f}%, ̸2={t2:.1f}%")
-    return arm_line, joints_line, trail_line, status
-
-plt.close(fig)
-anim = FuncAnimation(fig, update, frames=len(angle_list), init_func=init, interval=30, blit=False, repeat=False)
-HTML(anim.to_jshtml())
+    full_motion, pick_angles, place_angles = plan_motion(pick_solutions, place_solutions)
+    anim = animate_scara(full_motion, pick_xy=pick_xy, place_xy=place_xy, segment_n=N)
+    display(HTML(anim.to_jshtml()))
