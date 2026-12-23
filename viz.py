@@ -10,19 +10,14 @@ Original file is located at
 import matplotlib.pyplot as plt
 print("ok")
 
-from motion import plan_motion, N, pick_xy, place_xy
-
-pick_solutions = {"left": (40, -60), "right": (10, 70)}
-place_solutions = {"left": (50, -40), "right": (20, 60)}
-
-full_motion, pick_angles, place_angles = plan_motion(pick_solutions, place_solutions)
-
 assert len(full_motion) == 2 * N - 1
 print("Frames:", len(full_motion), "Pick:", pick_angles, "Place:", place_angles)
 
 # Example: pass full_motion into your existing animation function
 # animate_scara(full_motion, pick_xy=pick_xy, place_xy=place_xy, segment_n=N)
 
+import importlib.util
+from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
@@ -55,6 +50,37 @@ def forward_kinematics(theta1_deg, theta2_deg):
     return (0.0, 0.0), (elbow_x, elbow_y), (wrist_x, wrist_y)
 
 
+def load_ik_module(content_dir="/content"):
+    """Find Member 2's IK .py file in /content (excluding motion.py and viz.py)."""
+    skip = {"motion.py", "viz.py"}
+    candidates = [
+        p for p in sorted(Path(content_dir).glob("*.py"))
+        if p.name not in skip and ("ik" in p.stem.lower() or "kin" in p.stem.lower() or "solv" in p.stem.lower())
+    ]
+    if not candidates:
+        return None, None
+
+    ik_path = candidates[0]
+    spec = importlib.util.spec_from_file_location(ik_path.stem, ik_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return ik_path.name, module
+
+
+def build_solutions_from_ik(ik_module, pick_target, place_target):
+    """Adapt common IK function signatures into {'left': (t1, t2), 'right': (t1, t2)}."""
+    for fn_name in ("solve_ik", "inverse_kinematics", "ik_solutions", "compute_ik"):
+        fn = getattr(ik_module, fn_name, None)
+        if callable(fn):
+            pick_sol = fn(*pick_target) if fn.__code__.co_argcount == 2 else fn(pick_target)
+            place_sol = fn(*place_target) if fn.__code__.co_argcount == 2 else fn(place_target)
+            return pick_sol, place_sol, fn_name
+
+    raise AttributeError(
+        "Found IK file, but no known function name (solve_ik / inverse_kinematics / ik_solutions / compute_ik)."
+    )
+
+
 def animate_scara(angle_list, pick_xy, place_xy, segment_n=100, interval_ms=30):
     assert len(angle_list) > 0, "angle_list is empty"
 
@@ -66,32 +92,28 @@ def animate_scara(angle_list, pick_xy, place_xy, segment_n=100, interval_ms=30):
     ax.set_aspect("equal", adjustable="box")
     lim = R_MAX * 1.15
     ax.set_xlim(-lim, lim)
-    ax.set_ylim(-lim, lim)
+    ax.set_ylim(-lim, lim * 1.12)  # Extra top headroom so HUD never clips
     ax.grid(True, linestyle="--", alpha=0.4)
     ax.set_xlabel("X (mm)")
     ax.set_ylabel("Y (mm)")
     ax.set_title("2D SCARA Pick-and-Place Simulation")
 
-    # Workspace boundaries (80 mm dead-zone, 520 mm max reach)
     ax.add_patch(Circle((0, 0), R_MAX, fill=False, linestyle="--", color="gray", label="Max Reach (520 mm)"))
     ax.add_patch(Circle((0, 0), R_MIN, fill=False, linestyle=":", color="red", label="Dead Zone (80 mm)"))
 
-    # Targets
     ax.scatter(*pick_xy, color="green", s=90, marker="o", zorder=5, label="Pick")
     ax.scatter(*place_xy, color="blue", s=90, marker="s", zorder=5, label="Place")
     ax.scatter(0, 0, color="black", s=60, zorder=6)
 
-    # Arm links & trail
     arm_line, = ax.plot([], [], "-o", lw=3, markersize=6, color="tab:orange", zorder=4, label="SCARA Arm")
     trail_line, = ax.plot([], [], "-", lw=1.8, alpha=0.75, color="purple", label="Wrist Trail")
 
-    # Clean ASCII HUD text (avoids mangled degree/theta glyphs)
     hud = ax.text(
-        0.02, 0.98, "",
+        0.02, 0.96, "",
         transform=ax.transAxes,
         va="top", ha="left",
         fontsize=9,
-        bbox=dict(boxstyle="round", facecolor="white", alpha=0.85)
+        bbox=dict(boxstyle="round", facecolor="white", alpha=0.88)
     )
 
     ax.legend(loc="lower left", fontsize=8)
@@ -106,9 +128,7 @@ def animate_scara(angle_list, pick_xy, place_xy, segment_n=100, interval_ms=30):
         t1, t2 = angle_list[frame]
         base, elbow, wrist = fk_frames[frame]
 
-        xs = [base[0], elbow[0], wrist[0]]
-        ys = [base[1], elbow[1], wrist[1]]
-        arm_line.set_data(xs, ys)
+        arm_line.set_data([base[0], elbow[0], wrist[0]], [base[1], elbow[1], wrist[1]])
         trail_line.set_data(wrist_xs[:frame + 1], wrist_ys[:frame + 1])
 
         phase = "HOME -> PICK" if frame < segment_n else "PICK -> PLACE"
@@ -132,9 +152,23 @@ def animate_scara(angle_list, pick_xy, place_xy, segment_n=100, interval_ms=30):
 
 
 if __name__ == "__main__":
-    pick_solutions = {"left": (40, -60), "right": (10, 70)}
-    place_solutions = {"left": (50, -40), "right": (20, 60)}
+    ik_file, ik_module = load_ik_module("/content")
+
+    if ik_module is not None:
+        try:
+            pick_solutions, place_solutions, fn_name = build_solutions_from_ik(ik_module, pick_xy, place_xy)
+            print(f"Loaded IK from {ik_file} using {fn_name}()")
+        except Exception as exc:
+            print(f"Found {ik_file}, falling back to manual dict ({exc})")
+            pick_solutions = {"left": (40, -60), "right": (10, 70)}
+            place_solutions = {"left": (50, -40), "right": (20, 60)}
+    else:
+        print("No IK .py file found in /content; using placeholder angles.")
+        pick_solutions = {"left": (40, -60), "right": (10, 70)}
+        place_solutions = {"left": (50, -40), "right": (20, 60)}
 
     full_motion, pick_angles, place_angles = plan_motion(pick_solutions, place_solutions)
+    assert len(full_motion) == 2 * N - 1, f"Expected {2 * N - 1} frames, got {len(full_motion)}"
+
     anim = animate_scara(full_motion, pick_xy=pick_xy, place_xy=place_xy, segment_n=N)
     display(HTML(anim.to_jshtml()))
