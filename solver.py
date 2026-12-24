@@ -8,6 +8,7 @@ Original file is located at
 """
 
 import math
+from kinematics import forward_kinematics
 
 
 def _euclidean_error(wrist_xy, target_xy):
