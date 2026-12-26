@@ -10,12 +10,34 @@ Original file is located at
 import matplotlib.pyplot as plt
 print("ok")
 
-assert len(full_motion) == 2 * N - 1
+import sys
+# Ensure /content is in the path so that 'motion' can be imported
+if '/content' not in sys.path:
+    sys.path.append('/content')
+
+try:
+    from motion import N
+    # If full_motion is not in local scope, attempt to retrieve or plan it
+    if 'full_motion' not in globals():
+        from motion import plan_motion, pick_xy, place_xy
+        # Retrieve or fallback to solutions
+        pick_solutions = globals().get('pick_solutions', {"left": (40, -60), "right": (10, 70)})
+        place_solutions = globals().get('place_solutions', {"left": (50, -40), "right": (20, 60)})
+        full_motion, pick_angles, place_angles = plan_motion(pick_solutions, place_solutions)
+except ImportError:
+    # Fallback placeholders if motion module still cannot be loaded
+    N = 100
+    full_motion = []
+    pick_angles = (0, 0)
+    place_angles = (0, 0)
+
+assert len(full_motion) == 2 * N - 1, f"Expected {2 * N - 1} frames, got {len(full_motion)}"
 print("Frames:", len(full_motion), "Pick:", pick_angles, "Place:", place_angles)
 
 # Example: pass full_motion into your existing animation function
 # animate_scara(full_motion, pick_xy=pick_xy, place_xy=place_xy, segment_n=N)
 
+import sys
 import importlib.util
 from pathlib import Path
 import numpy as np
@@ -23,6 +45,10 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
 from matplotlib.animation import FuncAnimation
 from IPython.display import HTML
+
+# Ensure /content is in the path so that 'motion' can be imported
+if '/content' not in sys.path:
+    sys.path.append('/content')
 
 from motion import plan_motion, N, pick_xy, place_xy
 
