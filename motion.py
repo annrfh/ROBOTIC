@@ -10,28 +10,37 @@ L2 = 220
 xbase = 0
 ybase = 0
 
-#Case 1
-#pick_xy = (350, -150)
-#place_xy = (-200, 300)
-
-#Case2
-#pick_xy = (450, 400)
-#place_xy = (200, 200)
-
-#Case3
-#pick_xy = (30, 40)
-#place_xy = (250, 100)
-
-#Case4
-pick_xy = (250, 100)
-place_xy = (220, 140)
-
 N = 100
 
 home_angles = (0, 0)
 
 
-# 2. WORKSPACE CHECKING
+# 2. DEFINE ALL 4 CASES
+
+cases = {
+    "Case 1": {
+        "pick": (350, -150),
+        "place": (-200, 300)
+    },
+
+    "Case 2": {
+        "pick": (450, 400),
+        "place": (200, 200)
+    },
+
+    "Case 3": {
+        "pick": (30, 40),
+        "place": (250, 100)
+    },
+
+    "Case 4": {
+        "pick": (250, 100),
+        "place": (220, 140)
+    }
+}
+
+
+# 3. WORKSPACE CHECKING
 
 def check_workspace(target):
 
@@ -53,13 +62,12 @@ def check_workspace(target):
     return True
 
 
-# 3. SELECT ELBOW POSTURE
+# 4. SELECT ELBOW POSTURE
 
 def select_posture(left, right, curr):
 
     theta1_curr, theta2_curr = curr
 
-    # Check available solutions
     if left is None and right is None:
         return None
 
@@ -93,7 +101,7 @@ def select_posture(left, right, curr):
         return right
 
 
-# 4. INTERPOLATE JOINT ANGLES
+# 5. INTERPOLATE JOINT ANGLES
 
 def interpolate(start, end, n):
 
@@ -111,7 +119,7 @@ def interpolate(start, end, n):
     return angle_list
 
 
-# 5. CHECK SOLVER ACCURACY
+# 6. CHECK SOLVER ACCURACY
 
 def validate_solutions(solutions):
 
@@ -124,13 +132,14 @@ def validate_solutions(solutions):
     return solutions
 
 
-# 6. PLAN ROBOT MOVEMENT
+# 7. PLAN ROBOT MOVEMENT
 
-def plan_motion():
+def plan_motion(pick_xy, place_xy):
 
     current_angles = home_angles
 
     # Solve Pick
+
     print("\nSOLVING PICK TARGET")
 
     pick_solutions = solve_fk_sweep(
@@ -153,13 +162,15 @@ def plan_motion():
         return None
 
     # Home -> Pick
+
     home_to_pick = interpolate(
         current_angles,
         pick_angles,
         N
     )
 
-    # Solve Place using selected Pick angles
+    # Solve Place
+
     print("\nSOLVING PLACE TARGET")
 
     current_angles = pick_angles
@@ -184,6 +195,7 @@ def plan_motion():
         return None
 
     # Pick -> Place
+
     pick_to_place = interpolate(
         current_angles,
         place_angles,
@@ -201,46 +213,98 @@ def plan_motion():
     )
 
 
-# 7. MAIN PROGRAM
+# 8. RUN ALL CASES
+
+def run_all_cases():
+
+    print("\n==============================================")
+    print("       SCARA PICK AND PLACE ROBOT")
+    print("             ALL 4 CASES")
+    print("==============================================")
+
+    results = {}
+
+    for case_name, case_data in cases.items():
+
+        pick_xy = case_data["pick"]
+        place_xy = case_data["place"]
+
+        print("----------------------------------------------")
+        print("                 ", case_name)
+        print("----------------------------------------------")
+
+        # Check workspace
+
+        print("\nChecking pick target:", pick_xy)
+        pick_valid = check_workspace(pick_xy)
+
+        print("\nChecking place target:", place_xy)
+        place_valid = check_workspace(place_xy)
+
+        if pick_valid and place_valid:
+
+            result = plan_motion(pick_xy, place_xy)
+
+            if result is not None:
+
+                motion, pick_angles, place_angles, pick_solutions, place_solutions = result
+
+                results[case_name] = result
+
+                print("\nMOVEMENT RESULTS")
+
+                print("Pick Angles:", pick_angles)
+                print("Place Angles:", place_angles)
+
+                print("Total Animation Points:", len(motion))
+
+                print("\nFirst Point:", motion[0])
+                print("Last Point:", motion[-1])
+
+                print("\nPick Errors (mm):")
+                print("  Left :", round(pick_solutions["errors"]["left"], 3))
+                print("  Right:", round(pick_solutions["errors"]["right"], 3))
+
+                print("\nPlace Errors (mm):")
+                print("  Left :", round(place_solutions["errors"]["left"], 3))
+                print("  Right:", round(place_solutions["errors"]["right"], 3))
+
+                print("\nStatus: SUCCESS")
+
+            else:
+
+                print("\nMovement cancelled.")
+                print("No accurate solution found.")
+
+                results[case_name] = None
+
+        else:
+
+            print("\nMovement cancelled.")
+            print("One or both targets are unreachable.")
+
+            results[case_name] = None
+
+    # FINAL SUMMARY
+
+    print("------------------------------------------")
+    print("|              FINAL SUMMARY             |")
+    print("------------------------------------------")
+
+    for case_name, result in results.items():
+
+        if result is not None:
+            print(case_name, ": SUCCESS")
+        else:
+            print(case_name, ": FAILED")
+
+    print("--------------------------------------------")
+    print("[             ALL CASES COMPLETED           ]")
+    print("--------------------------------------------")
+
+
+# 9. MAIN PROGRAM
 
 if __name__ == "__main__":
 
-    print("-------- SCARA PICK AND PLACE ROBOT --------")
-
-    print("Checking pick target:", pick_xy)
-    pick_valid = check_workspace(pick_xy)
-
-    print("Checking place target:", place_xy)
-    place_valid = check_workspace(place_xy)
-
-    if pick_valid and place_valid:
-
-        result = plan_motion()
-
-        if result is not None:
-
-            motion, pick_angles, place_angles, pick_solutions, place_solutions = result
-
-            print("\nMOVEMENT RESULTS")
-            print("Pick Angles:", pick_angles)
-            print("Place Angles:", place_angles)
-            print("Total Animation Points:", len(motion))
-
-            print("\nFirst Point:", motion[0])
-            print("Last Point:", motion[-1])
-
-            print("Pick Errors (mm):")
-            print("  Left :", round(pick_solutions["errors"]["left"], 3))
-            print("  Right:", round(pick_solutions["errors"]["right"], 3))
-
-            print("Place Errors (mm):")
-            print("  Left :", round(place_solutions["errors"]["left"], 3))
-            print("  Right:", round(place_solutions["errors"]["right"], 3))
-
-        else:
-            print("\nMovement cancelled.")
-            print("No accurate solution found.")
-
-    else:
-        print("\nMovement cancelled.")
-        print("One or both targets are unreachable.")
+    run_all_cases()
